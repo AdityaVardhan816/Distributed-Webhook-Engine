@@ -1,0 +1,64 @@
+{
+  "title": "Distributed Webhook Engine - Delivery Telemetry",
+  "timezone": "browser",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Ingested Events / sec",
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 0},
+      "targets": [
+        {"expr": "sum(rate(webhook_events_ingested_total[1m]))", "legendFormat": "EPS"}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "In-Flight Tasks",
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 0},
+      "targets": [
+        {"expr": "webhook_in_flight_tasks", "legendFormat": "In-Flight"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "DLQ Transitions",
+      "gridPos": {"h": 6, "w": 6, "x": 12, "y": 0},
+      "targets": [
+        {"expr": "sum(webhook_dlq_transitions_total)", "legendFormat": "DLQ"}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Delivery Outcomes (2xx vs Failures)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
+      "targets": [
+        {
+          "expr": "sum(rate(webhook_deliveries_total[1m])) by (outcome, status_class)",
+          "legendFormat": "{{outcome}} ({{status_class}})"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "End-to-End Delivery Lag (p50 / p95)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 6},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(webhook_end_to_end_lag_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(webhook_end_to_end_lag_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p95"
+        }
+      ]
+    }
+  ]
+}

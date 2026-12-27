@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telemetry &amp; DLQ Control Plane — Distributed Webhook Engine</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .t-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    .t-head h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 1020px) { .kpi-grid { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 600px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      padding: 16px 18px;
+    }
+    .kpi-k { font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    .kpi-v { font-size: 24px; font-weight: 700; font-family: var(--mono); margin-top: 4px; letter-spacing: -0.03em; }
+
+    .reaper-banner {
+      padding: 18px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 20px;
+      align-items: start;
+      margin-top: 22px;
+    }
+    .grid-2 > * { min-width: 0; }
+    @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .filter-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+    .f-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-dim);
+      cursor: pointer;
+    }
+    .f-pill.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+    .wf-bar-bg {
+      height: 8px;
+      background: var(--surface-muted);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .wf-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s var(--ease-antigravity);
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <div class="t-head reveal">
+      <div>
+        <div class="pill-eyebrow"><span class="eyebrow-dot"></span>OUTBOX LEDGER · LEASE REAPER · DLQ INSPECTOR</div>
+        <h1 style="margin-top:10px">Operations Control Plane</h1>
+        <p style="color:var(--text-dim);font-size:14.5px;margin-top:4px">
+          Inspect transactional outbox tasks, per-attempt HTTP waterfalls, circuit breakers, crash lease reclamation, and Dead-Letter Queue replays.
+        </p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary btn-sm" id="btnEnsureOps">Ensure Sandbox Endpoints</button>
+        <button class="btn btn-primary btn-sm" id="btnRefreshAll">Refresh Telemetry</button>
+      </div>
+    </div>
+
+    <section class="kpi-grid reveal">
+      <div class="surface-card kpi"><div class="kpi-k">Events Ingested</div><div class="kpi-v" id="kEvents">0</div></div>
+      <div class="surface-card kpi"><div class="kpi-k">Delivered</div><div class="kpi-v" style="color:var(--green)" id="kDelivered">0</div></div>
+      <div class="surface-card kpi"><div class="kpi-k">Retrying / In-Flight</div><div class="kpi-v" style="color:var(--amber)" id="kActive">0</div></div>
+      <div class="surface-card kpi"><div class="kpi-k">Dead-Letter (DLQ)</div><div class="kpi-v" style="color:var(--rose)" id="kDlq">0</div></div>
+      <div class="surface-card kpi"><div class="kpi-k">Avg / p95 HTTP</div><div class="kpi-v" id="kLat">0 ms</div></div>
+      <div class="surface-card kpi"><div class="kpi-k">Leases Reaped</div><div class="kpi-v" id="kReaped">0</div></div>
+    </section>
+
+    <section class="surface-card reaper-banner reveal">
+      <div>
+        <div style="font-size:14.5px;font-weight:700">Crash-Recovery Lease Reaper Lab</div>
+        <div style="font-size:12.5px;color:var(--text-dim);margin-top:2px" id="crashInfo">
+          Simulate an OOM/SIGKILL worker dying mid-delivery (leaves an expired <code>in_flight</code> lease), then watch the Lease Reaper rescue and deliver it.
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-danger btn-sm magnetic" id="btnSimCrash">Simulate Worker SIGKILL</button>
+        <button class="btn btn-primary btn-sm magnetic" id="btnReapNow">Run Lease Reaper Now</button>
+      </div>
+    </section>
+
+    <section class="surface-card reveal" style="overflow:hidden">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <h2 style="font-size:15.5px;font-weight:700">Registered Endpoints &amp; Circuit Breakers</h2>
+        <span class="mono" style="font-size:11.5px;color:var(--text-faint)" id="workerIdLbl">worker: —</span>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Tenant</th>
+              <th>Endpoint ID / URL</th>
+              <th>Redis Lua Limit</th>
+              <th>Circuit State</th>
+              <th>Controls</th>
+            </tr>
+          </thead>
+          <tbody id="endpointsTbody">
+            <tr><td colspan="5" style="color:var(--text-faint)">Loading endpoints...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid-2 reveal">
+      <section class="surface-card" style="overflow:hidden">
+        <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <h2 style="font-size:15.5px;font-weight:700">Outbox Delivery Tasks</h2>
+          <div class="filter-bar" id="statusFilters">
+            <button class="f-pill active" data-st="">All</button>
+            <button class="f-pill" data-st="delivered">Delivered</button>
+            <button class="f-pill" data-st="retrying">Retrying</button>
+            <button class="f-pill" data-st="in_flight">In-Flight</button>
+            <button class="f-pill" data-st="dead_letter">DLQ</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto;max-height:460px;overflow-y:auto">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Task / Event</th>
+                <th>Tenant</th>
+                <th>Status</th>
+                <th>Attempts</th>
+                <th>HTTP</th>
+              </tr>
+            </thead>
+            <tbody id="tasksTbody">
+              <tr><td colspan="5" style="color:var(--text-faint)">Loading tasks...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="surface-card" style="padding:20px" id="inspectorCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px">
+          <h2 style="font-size:15.5px;font-weight:700">Attempt Waterfall Inspector</h2>
+          <button class="btn btn-cobalt btn-sm" id="btnReplaySelected" style="display:none">Replay This DLQ Task</button>
+        </div>
+        <div id="inspectorBody" style="font-size:13px;color:var(--text-dim)">
+          Select any task row on the left to inspect its immutable <code>delivery_attempts</code> HTTP waterfall, lease metadata, and signed payload.
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module">
+    import { mountChrome, showToast, escapeHtml, trackEventSource } from "/static/nav.js";
+    mountChrome("/telemetry");
+
+    let activeFilter = "";
+    let selectedTaskId = null;
+
+    function statusTag(st) {
+      const m = {
+        delivered: "tag-green",
+        retrying: "tag-amber",
+        in_flight: "tag-blue",
+        pending: "tag-neutral",
+        dead_letter: "tag-rose",
+      };
+      return `<span class="tag ${m[st] || "tag-neutral"}">${escapeHtml(st)}</span>`;
+    }
+
+    function circuitTag(st) {
+      const m = { closed: "tag-green", half_open: "tag-amber", open: "tag-rose" };
+      return `<span class="tag ${m[st] || "tag-green"}">${escapeHtml((st || "closed").toUpperCase())}</span>`;
+    }
+
+    async function refreshAll() {
+      const [statsRes, epsRes, tasksRes] = await Promise.all([
+        fetch("/v1/stats"),
+        fetch("/v1/endpoints"),
+        fetch(`/v1/tasks?limit=80${activeFilter ? `&status=${encodeURIComponent(activeFilter)}` : ""}`),
+      ]);
+      const stats = await statsRes.json();
+      const eps = await epsRes.json();
+      const tasks = await tasksRes.json();
+
+      const sc = stats.status_counts || {};
+      document.getElementById("kEvents").textContent = stats.events_total ?? 0;
+      document.getElementById("kDelivered").textContent = sc.delivered ?? 0;
+      document.getElementById("kActive").textContent = (sc.retrying ?? 0) + (sc.in_flight ?? 0) + (sc.pending ?? 0);
+      document.getElementById("kDlq").textContent = sc.dead_letter ?? 0;
+      document.getElementById("kLat").textContent = `${stats.avg_latency_ms || 0} / ${stats.p95_latency_ms || 0} ms`;
+      document.getElementById("kReaped").textContent = stats.bus_counters?.leases_reaped ?? 0;
+      document.getElementById("workerIdLbl").textContent = `worker: ${stats.worker_id || "disabled"}`;
+
+      const circuits = stats.circuits || {};
+      const epBody = document.getElementById("endpointsTbody");
+      if (!eps.length) {
+        epBody.innerHTML = `<tr><td colspan="5" style="color:var(--text-faint)">No endpoints registered yet. Click "Ensure Sandbox Endpoints" above.</td></tr>`;
+      } else {
+        epBody.innerHTML = eps.map((ep) => {
+          const cb = circuits[ep.id] || { state: "closed", consecutive_failures: 0 };
+          return `
+            <tr>
+              <td><strong>${escapeHtml(ep.tenant_id)}</strong></td>
+              <td class="mono" style="font-size:11.5px">
+                <div>${escapeHtml(ep.id)}</div>
+                <div style="color:var(--text-faint)">${escapeHtml(ep.url)}</div>
+              </td>
+              <td class="mono" style="font-size:12px">${ep.rate_limit_rps} RPS / ${ep.rate_limit_burst} burst</td>
+              <td>${circuitTag(cb.state)} <span class="mono" style="font-size:11px;color:var(--text-faint)">fails=${cb.consecutive_failures || 0}</span></td>
+              <td>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button class="btn btn-secondary btn-sm" onclick="window.__tripCb('${escapeHtml(ep.id)}')">Trip OPEN</button>
+                  <button class="btn btn-secondary btn-sm" onclick="window.__resetCb('${escapeHtml(ep.id)}')">Reset CB</button>
+                  <button class="btn btn-cobalt btn-sm" onclick="window.__replayEpDlq('${escapeHtml(ep.id)}')">Replay DLQ</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      }
+
+      const tBody = document.getElementById("tasksTbody");
+      if (!tasks.length) {
+        tBody.innerHTML = `<tr><td colspan="5" style="color:var(--text-faint)">No matching outbox tasks.</td></tr>`;
+      } else {
+        tBody.innerHTML = tasks.map((t) => `
+          <tr class="clickable" onclick="window.__inspectTask('${escapeHtml(t.id)}')" style="${t.id === selectedTaskId ? "background:var(--bg-soft)" : ""}">
+            <td class="mono" style="font-size:11.5px">
+              <div style="font-weight:600">${escapeHtml(t.event_type)}</div>
+              <div style="color:var(--text-faint)">${escapeHtml(t.id)}</div>
+            </td>
+            <td class="mono" style="font-size:12px">${escapeHtml(t.tenant_id)}</td>
+            <td>${statusTag(t.status)}</td>
+            <td class="mono">${t.attempt_count}/${t.max_attempts}</td>
+            <td class="mono">${t.last_http_status || "—"}</td>
+          </tr>
+        `).join("");
+      }
+      if (selectedTaskId) {
+        const current = tasks.find((x) => x.id === selectedTaskId);
+        if (current) renderInspector(current);
+      }
+    }
+
+    async function renderInspector(task) {
+      const attRes = await fetch(`/v1/tasks/${task.id}/attempts`);
+      const attempts = await attRes.json();
+      const btnReplay = document.getElementById("btnReplaySelected");
+      btnReplay.style.display = task.status === "dead_letter" ? "inline-flex" : "none";
+      btnReplay.onclick = async () => {
+        const r = await fetch("/v1/dlq/replay", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ task_ids: [task.id] }),
+        });
+        const d = await r.json();
+        showToast(`Replayed ${d.replayed_count} task from DLQ`);
+        setTimeout(refreshAll, 250);
+      };
+
+      const maxLat = Math.max(10, ...attempts.map((a) => a.latency_ms || 1));
+      const attHtml = attempts.length
+        ? attempts.map((a) => {
+            const pct = Math.max(6, Math.min(100, Math.round((a.latency_ms / maxLat) * 100)));
+            const color = a.success ? "var(--green)" : "var(--rose)";
+            return `
+              <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);margin-bottom:8px">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+                  <span class="mono" style="font-weight:650">Attempt #${a.attempt_number} · HTTP ${a.http_status ?? "ERR"}</span>
+                  <span class="mono" style="font-weight:650;color:${color}">${a.latency_ms.toFixed(1)} ms</span>
+                </div>
+                <div class="wf-bar-bg"><div class="wf-bar-fill" style="width:${pct}%;background:${color}"></div></div>
+                ${a.error_message ? `<div class="mono" style="font-size:11px;color:var(--rose);margin-top:5px">${escapeHtml(a.error_message)}</div>` : ""}
+              </div>
+            `;
+          }).join("")
+        : `<div style="font-size:12.5px;color:var(--text-faint);margin-bottom:10px">No HTTP attempts recorded yet (status: ${escapeHtml(task.status)}).</div>`;
+
+      let formattedPayload = task.payload_json || "";
+      try {
+        formattedPayload = JSON.stringify(JSON.parse(formattedPayload), null, 2);
+      } catch {}
+
+      document.getElementById("inspectorBody").innerHTML = `
+        <div style="display:grid;gap:6px;font-size:12px;padding:12px;border-radius:12px;border:1px solid var(--border);background:var(--bg-soft);margin-bottom:14px;overflow-wrap:anywhere" class="mono">
+          <div><strong>Task:</strong> ${escapeHtml(task.id)}</div>
+          <div><strong>Event:</strong> ${escapeHtml(task.event_id)}</div>
+          <div><strong>Status:</strong> ${escapeHtml(task.status)} · <strong>Lease:</strong> ${escapeHtml(task.lease_owner || "none")}</div>
+          ${task.last_error ? `<div style="color:var(--rose)"><strong>Last Error:</strong> ${escapeHtml(task.last_error)}</div>` : ""}
+        </div>
+        <div style="font-size:12px;font-weight:650;margin-bottom:8px">Attempt Waterfall</div>
+        ${attHtml}
+        <div style="font-size:12px;font-weight:650;margin:10px 0 6px">Outbox Envelope JSON</div>
+        <pre class="mono" style="font-size:11px;padding:12px;border-radius:10px;background:#0f172a;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;max-width:100%;overflow-x:auto">${escapeHtml(formattedPayload)}</pre>
+      `;
+    }
+
+    window.__inspectTask = async (taskId) => {
+      selectedTaskId = taskId;
+      await refreshAll();
+    };
+    window.__tripCb = async (eid) => {
+      await fetch(`/v1/endpoints/${eid}/circuit/open`, { method: "POST" });
+      showToast(`Tripped circuit OPEN for ${eid}`);
+      refreshAll();
+    };
+    window.__resetCb = async (eid) => {
+      await fetch(`/v1/endpoints/${eid}/circuit/reset`, { method: "POST" });
+      showToast(`Reset circuit CLOSED for ${eid}`);
+      refreshAll();
+    };
+    window.__replayEpDlq = async (eid) => {
+      const r = await fetch(`/v1/endpoints/${eid}/dlq/replay`, { method: "POST" });
+      const d = await r.json();
+      showToast(`Bulk replayed ${d.replayed_count} DLQ task(s)`);
+      setTimeout(refreshAll, 300);
+    };
+
+    document.querySelectorAll("#statusFilters .f-pill").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#statusFilters .f-pill").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        activeFilter = b.dataset.st || "";
+        refreshAll();
+      });
+    });
+
+    document.getElementById("btnSimCrash").addEventListener("click", async () => {
+      const r = await fetch("/v1/chaos/simulate-crash-lease", { method: "POST" });
+      const d = await r.json();
+      selectedTaskId = d.task_id;
+      document.getElementById("crashInfo").innerHTML =
+        `Injected stuck <code>in_flight</code> task <strong>${escapeHtml(d.task_id)}</strong> owned by crashed <code>${escapeHtml(d.crashed_worker)}</code> (expired -5s ago). Click <strong>Run Lease Reaper Now</strong> or wait 5s!`;
+      showToast("Simulated SIGKILL crashed worker lease");
+      refreshAll();
+    });
+
+    document.getElementById("btnReapNow").addEventListener("click", async () => {
+      const r = await fetch("/v1/chaos/reap-now", { method: "POST" });
+      const d = await r.json();
+      showToast(`Lease Reaper reclaimed ${d.reaped_count} stuck lease(s)`);
+      setTimeout(refreshAll, 350);
+    });
+
+    document.getElementById("btnEnsureOps").addEventListener("click", async () => {
+      await fetch("/v1/sandbox/ensure", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+      showToast("Sandbox endpoints ready");
+      refreshAll();
+    });
+    document.getElementById("btnRefreshAll").addEventListener("click", refreshAll);
+
+    // Live SSE trigger refresh
+    const es = trackEventSource(new EventSource("/v1/events/stream"));
+    let timer = null;
+    es.onmessage = () => {
+      clearTimeout(timer);
+      timer = setTimeout(refreshAll, 180);
+    };
+
+    refreshAll();
+  </script>
+</body>
+</html>

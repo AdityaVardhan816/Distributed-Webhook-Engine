@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chaos Studio — Distributed Webhook Engine</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .pg-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .pg-head h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; }
+    .pg-grid {
+      display: grid;
+      grid-template-columns: 0.94fr 1.06fr;
+      gap: 22px;
+      align-items: start;
+    }
+    .pg-grid > * { min-width: 0; }
+    @media (max-width: 980px) { .pg-grid { grid-template-columns: 1fr; } }
+    .panel { padding: 22px; }
+    .mode-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .mode-pill {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--text-dim);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .mode-pill:hover { border-color: var(--text); color: var(--text); }
+    .mode-pill.active {
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
+    }
+    .stream-feed {
+      height: 330px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg-soft);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .feed-row {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 12px;
+      animation: rowSlide 0.28s var(--ease-antigravity);
+    }
+    @keyframes rowSlide {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .inbox-list {
+      max-height: 250px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .inbox-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: var(--bg-soft);
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <div class="pg-head reveal">
+      <div>
+        <div class="pill-eyebrow"><span class="eyebrow-dot"></span>LIVE SSE STREAM + SANDBOX CHAOS RECEIVER</div>
+        <h1 style="margin-top:10px">Outbox &amp; Chaos Studio</h1>
+        <p style="color:var(--text-dim);font-size:14.5px;margin-top:4px">
+          Inject transient 503 storms, 429 rate-limits, permanent 4xx bugs, or 15-event bursts and watch live SSE worker lifecycle transitions.
+        </p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary btn-sm" id="btnResetInbox">Reset Sandbox Inbox</button>
+        <a href="/telemetry" class="btn btn-primary btn-sm">Inspect DB Ledger &amp; DLQ</a>
+      </div>
+    </div>
+
+    <div class="pg-grid">
+      <div style="display:grid;gap:18px">
+        <section class="surface-card panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+            <h2 style="font-size:16px;font-weight:700">1. Chaos Receiver Mode</h2>
+            <span class="tag tag-green" id="currentModeTag">healthy</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--text-dim);margin-bottom:10px">
+            Controls how <code>/sandbox/webhook</code> responds while verifying cryptographic <code>X-Webhook-Signature</code> headers.
+          </p>
+          <div class="mode-pills" id="modePills">
+            <button class="mode-pill active" data-mode="healthy">Healthy (200 OK)</button>
+            <button class="mode-pill" data-mode="flaky">Flaky (45% 503)</button>
+            <button class="mode-pill" data-mode="force_429">Force 429 (Retry-After)</button>
+            <button class="mode-pill" data-mode="force_500">Force 500 → DLQ</button>
+            <button class="mode-pill" data-mode="force_400">Force 400 (Fail-Fast)</button>
+            <button class="mode-pill" data-mode="slow">Slow (650ms)</button>
+          </div>
+        </section>
+
+        <section class="surface-card panel">
+          <h2 style="font-size:16px;font-weight:700;margin-bottom:14px">2. Publish Event (POST /v1/events)</h2>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div>
+              <label class="field-label" for="tenantSelect">Tenant Endpoint</label>
+              <select class="select" id="tenantSelect">
+                <option value="acme">acme (12 RPS · burst 15)</option>
+                <option value="partner_throttled">partner_throttled (2 RPS · burst 2)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="eventTypeInput">Event Type</label>
+              <select class="select" id="eventTypeInput">
+                <option value="payment.succeeded">payment.succeeded</option>
+                <option value="invoice.finalized">invoice.finalized</option>
+                <option value="order.shipped">order.shipped</option>
+                <option value="subscription.renewed">subscription.renewed</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <label class="field-label" for="idemInput">Idempotency-Key Header</label>
+            <div style="display:flex;gap:8px">
+              <input class="input mono" id="idemInput" value="ord-demo-4001" />
+              <button class="btn btn-secondary btn-sm" id="btnGenKey" type="button">Random Key</button>
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <label class="field-label" for="payloadInput">JSON Payload</label>
+            <textarea class="textarea" id="payloadInput" rows="3">{"order_id": "ord_4001", "amount_inr": 49900, "currency": "INR"}</textarea>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+            <button class="btn btn-primary btn-sm magnetic" id="btnSendEvent">Send New Event</button>
+            <button class="btn btn-secondary btn-sm magnetic" id="btnSendDuplicate">Replay Current Key</button>
+            <button class="btn btn-cobalt btn-sm magnetic" id="btnBurst15">Fire 15-Event Burst</button>
+          </div>
+
+          <div id="ingestStatus" class="mono" style="margin-top:12px;font-size:12px;color:var(--text-dim);padding:10px 12px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border)">
+            Ready — click Send New Event or Fire 15-Event Burst
+          </div>
+        </section>
+
+        <section class="surface-card panel">
+          <h2 style="font-size:16px;font-weight:700;margin-bottom:10px">3. Constant-Time HMAC-SHA256 Verifier</h2>
+          <p style="font-size:12.5px;color:var(--text-dim);margin-bottom:10px">
+            Click <strong>Load Latest</strong> after sending a webhook, then tamper 1 character to verify <code>hmac.compare_digest</code> rejection.
+          </p>
+          <div style="display:grid;gap:8px">
+            <input class="input mono" id="hmacSecret" value="whsec_live_sandbox_demo_key_9988" placeholder="Endpoint signing secret" />
+            <input class="input mono" id="hmacHeader" placeholder="t=...,v1=..." />
+            <textarea class="textarea" id="hmacPayload" rows="2" placeholder="Raw exact JSON string signed by dispatcher"></textarea>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn btn-secondary btn-sm" id="btnVerifySig" type="button">Verify Signature</button>
+              <span id="hmacResult" class="mono" style="font-size:12px;color:var(--text-dim)">—</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div style="display:grid;gap:18px">
+        <section class="surface-card panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <h2 style="font-size:16px;font-weight:700">Live Outbox &amp; Worker SSE Feed</h2>
+            <span class="tag tag-green" id="sseBadge">SSE CONNECTED</span>
+          </div>
+          <div class="stream-feed" id="streamFeed"></div>
+        </section>
+
+        <section class="surface-card panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <h2 style="font-size:16px;font-weight:700">Verified Sandbox Receiver Inbox</h2>
+            <span class="mono" style="font-size:12px;color:var(--text-dim)" id="inboxSummary">0 accepted · 0 sig failures</span>
+          </div>
+          <div class="inbox-list" id="inboxList">
+            <div style="font-size:12.5px;color:var(--text-faint)">No webhooks received yet.</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script type="module">
+    import { mountChrome, showToast, escapeHtml, kindBadge, trackEventSource } from "/static/nav.js";
+    mountChrome("/playground");
+
+    async function bootstrap() {
+      await fetch("/v1/sandbox/ensure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_throttled: true }),
+      });
+      refreshMode();
+      refreshInbox();
+    }
+
+    async function refreshMode() {
+      const res = await fetch("/sandbox/behavior");
+      const data = await res.json();
+      const mode = data.behavior?.mode || "healthy";
+      document.getElementById("currentModeTag").textContent = mode;
+      document.querySelectorAll(".mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+    }
+
+    document.querySelectorAll(".mode-pill").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.dataset.mode;
+        await fetch("/sandbox/behavior", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode,
+            flaky_fail_rate: 0.45,
+            artificial_delay_ms: mode === "slow" ? 650 : 10,
+            verify_secret: "whsec_live_sandbox_demo_key_9988",
+          }),
+        });
+        await refreshMode();
+        showToast(`Sandbox mode set to ${mode}`);
+      });
+    });
+
+    function randomKey() {
+      const k = `ord-${Date.now().toString(36)}-${Math.floor(100 + Math.random() * 900)}`;
+      document.getElementById("idemInput").value = k;
+      return k;
+    }
+    document.getElementById("btnGenKey").addEventListener("click", randomKey);
+
+    async function publishSingle(keepKey) {
+      const key = keepKey ? document.getElementById("idemInput").value.trim() : randomKey();
+      let payload;
+      try {
+        payload = JSON.parse(document.getElementById("payloadInput").value);
+      } catch {
+        showToast("Invalid JSON payload");
+        return;
+      }
+      const res = await fetch("/v1/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({
+          tenant_id: document.getElementById("tenantSelect").value,
+          event_type: document.getElementById("eventTypeInput").value,
+          payload,
+        }),
+      });
+      const data = await res.json();
+      document.getElementById("ingestStatus").textContent =
+        `HTTP ${res.status} · event_id=${data.event_id} · X-Idempotent-Replay=${data.idempotent_replay} · tasks=${data.dispatched_task_ids.length}`;
+      setTimeout(refreshInbox, 350);
+    }
+
+    document.getElementById("btnSendEvent").addEventListener("click", () => publishSingle(false));
+    document.getElementById("btnSendDuplicate").addEventListener("click", () => publishSingle(true));
+
+    document.getElementById("btnBurst15").addEventListener("click", async () => {
+      const tenant = document.getElementById("tenantSelect").value;
+      const evType = document.getElementById("eventTypeInput").value;
+      const t0 = performance.now();
+      const jobs = Array.from({ length: 15 }, (_, i) =>
+        fetch("/v1/events", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": `burst-${Date.now()}-${i}` },
+          body: JSON.stringify({ tenant_id: tenant, event_type: evType, payload: { seq: i + 1, burst: true } }),
+        })
+      );
+      await Promise.all(jobs);
+      const ms = (performance.now() - t0).toFixed(1);
+      document.getElementById("ingestStatus").textContent = `15 events committed to Outbox in ${ms} ms (tenant=${tenant})`;
+      showToast(`Committed 15 events in ${ms} ms`);
+      setTimeout(refreshInbox, 600);
+    });
+
+    // SSE Live Stream
+    const feed = document.getElementById("streamFeed");
+    function appendFeedItem(evt) {
+      if (!evt || evt.kind === "stream.unavailable") return;
+      const row = document.createElement("div");
+      row.className = "feed-row";
+      const timeStr = new Date((evt.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
+      row.innerHTML = `
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ${kindBadge(evt.kind)}
+            <span class="mono" style="font-size:11.5px;font-weight:600">${escapeHtml(evt.tenant_id || "system")}</span>
+            <span class="mono" style="font-size:11px;color:var(--text-faint)">${escapeHtml(evt.task_id || evt.event_id || "")}</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-dim);margin-top:3px">${escapeHtml(evt.detail || "")}</div>
+        </div>
+        <div class="mono" style="font-size:11px;color:var(--text-faint);white-space:nowrap">${escapeHtml(timeStr)}</div>
+      `;
+      feed.prepend(row);
+      while (feed.children.length > 60) feed.removeChild(feed.lastChild);
+    }
+
+    const es = trackEventSource(new EventSource("/v1/events/stream"));
+    es.onmessage = (msg) => {
+      try {
+        const evt = JSON.parse(msg.data);
+        appendFeedItem(evt);
+        if (evt.kind === "delivery.succeeded") setTimeout(refreshInbox, 120);
+      } catch {}
+    };
+    es.onerror = () => {
+      const b = document.getElementById("sseBadge");
+      b.textContent = "RECONNECTING";
+      b.className = "tag tag-amber";
+    };
+    es.onopen = () => {
+      const b = document.getElementById("sseBadge");
+      b.textContent = "SSE CONNECTED";
+      b.className = "tag tag-green";
+    };
+
+    async function refreshInbox() {
+      const res = await fetch("/sandbox/received");
+      const data = await res.json();
+      const s = data.stats || {};
+      document.getElementById("inboxSummary").textContent =
+        `${s.accepted || 0} accepted · ${s.injected_failures || 0} faults injected · ${s.signature_failures || 0} sig errors`;
+      const list = document.getElementById("inboxList");
+      const items = data.deliveries || [];
+      if (!items.length) {
+        list.innerHTML = `<div style="font-size:12.5px;color:var(--text-faint)">No deliveries yet.</div>`;
+        return;
+      }
+      list.innerHTML = items.slice(0, 12).map((d, idx) => `
+        <div class="inbox-item">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span class="mono" style="font-weight:650">${escapeHtml(d.event_id)}</span>
+            <span class="tag ${d.hmac_verified ? "tag-green" : "tag-neutral"}">${d.hmac_verified ? "HMAC VERIFIED" : "200 OK"}</span>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--text-dim);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            Sig: ${escapeHtml(d.signature)}
+          </div>
+          ${idx === 0 ? `<button class="btn btn-secondary btn-sm" style="margin-top:6px" onclick="window.__loadSig('${escapeHtml(d.task_id)}')">Inspect Task Signature</button>` : ""}
+        </div>
+      `).join("");
+      window.__latestInboxItem = items[0];
+    }
+
+    window.__loadSig = async (taskId) => {
+      const item = window.__latestInboxItem;
+      if (!item) return;
+      const tasksRes = await fetch(`/v1/tasks?limit=40`);
+      const tasks = await tasksRes.json();
+      const match = tasks.find((t) => t.id === taskId || t.event_id === item.event_id);
+      document.getElementById("hmacHeader").value = item.signature || "";
+      document.getElementById("hmacPayload").value = match?.payload_json || "";
+      showToast("Loaded exact wire signature & raw JSON envelope");
+    };
+
+    document.getElementById("btnVerifySig").addEventListener("click", async () => {
+      const res = await fetch("/v1/security/verify-signature", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          secret: document.getElementById("hmacSecret").value,
+          signature_header: document.getElementById("hmacHeader").value,
+          payload: document.getElementById("hmacPayload").value,
+          tolerance_seconds: 86400,
+        }),
+      });
+      const r = await res.json();
+      const el = document.getElementById("hmacResult");
+      if (r.valid) {
+        el.innerHTML = `<span class="tag tag-green">VALID CONSTANT-TIME MATCH</span>`;
+      } else {
+        el.innerHTML = `<span class="tag tag-rose">REJECTED: ${escapeHtml(r.error)}</span>`;
+      }
+    });
+
+    document.getElementById("btnResetInbox").addEventListener("click", async () => {
+      await fetch("/sandbox/reset", { method: "POST" });
+      await refreshInbox();
+      showToast("Cleared sandbox receiver stats");
+    });
+
+    bootstrap();
+  </script>
+</body>
+</html>
